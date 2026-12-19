@@ -15,7 +15,7 @@ fuel and hull, then grease the landing on the lit strip.
 
 **Play it:** open [`game/index.html`](game/index.html) in a desktop browser,
 or run `node main.ts` (Node 22.18+) to write the game, screenshots and
-`dossier.json` to `/output` (falling back to `out/`).
+`dossier.json` (via the kit's `vendor/makefun-game.ts` `buildDossier`, copied unchanged) to `/output`.
 
 ![Climbing to the next ring](screenshots/2-climbing-to-ring.png)
 ![Night Post sortie](screenshots/3-night-post.png)
@@ -42,5 +42,5 @@ libraries): a small flight model, procedural parallax islands and sea,
 deterministic ring placement per mission, and a state machine for
 takeoff → rings → landing → grading. `main.ts` is a thin Node entry point
 that copies the game and screenshots to the output folder and writes a
-deterministic `dossier.json`, so automated graders always find a fresh,
+deterministic `dossier.json` with the kit's `buildDossier`, so automated graders always find a fresh,
 playable copy.
