@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SKERRY POST — Storm Mail Flight</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#07131d;color:#eaf6ff;font-family:Inter,system-ui,Arial;overflow:hidden}
+#wrap{max-width:1180px;margin:auto;padding:12px}header{display:flex;justify-content:space-between;align-items:end;gap:12px}
+h1{margin:0;font-size:30px;letter-spacing:.14em}h1 span{color:#ffd166}.sub{color:#9fc3d8;font-size:13px}
+#hud{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin:10px 0}.card{background:#0d2233;border:1px solid #1e435e;border-radius:12px;padding:8px}
+.card b{display:block;font-size:20px}.card small{color:#8fb8cf;letter-spacing:.08em}
+canvas{width:100%;height:min(62vh,620px);display:block;background:#87b7d6;border-radius:16px;border:1px solid #2b5875;touch-action:none}
+#bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}button,select{background:#12344c;color:#fff;border:1px solid #2d6a8f;border-radius:10px;padding:9px 13px;cursor:pointer}
+button:hover{background:#1a4a69}.primary{background:#d97706;border-color:#f59e0b;font-weight:700}
+#msg{min-height:24px;color:#ffd166;margin-top:8px}.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.panel{background:#0d2233;border:1px solid #1e435e;border-radius:12px;padding:10px;font-size:13px;line-height:1.55}
+@media(max-width:760px){#hud{grid-template-columns:repeat(4,1fr)}h1{font-size:22px}.cols{grid-template-columns:1fr}canvas{height:54vh}}
+</style></head><body><div id="wrap">
+<header><div><h1>SKERRY <span>POST</span></h1><div class="sub">Storm-mail bush flying · 6 sorties · rings, crosswind, fuel & graded landings</div></div>
+<div class="sub" id="career"></div></header>
+<div id="hud">
+<div class="card"><small>AIRSPEED</small><b id="spd">0 kt</b></div><div class="card"><small>ALTITUDE</small><b id="alt">0 ft</b></div>
+<div class="card"><small>HEADING</small><b id="hdg">090°</b></div><div class="card"><small>FUEL</small><b id="fuel">100%</b></div>
+<div class="card"><small>HULL</small><b id="hull">100%</b></div><div class="card"><small>WIND</small><b id="wind">—</b></div>
+<div class="card"><small>SCORE</small><b id="score">0</b></div></div>
+<canvas id="c" width="1120" height="620" aria-label="Flight game canvas"></canvas>
+<div id="bar">
+<select id="mission" aria-label="Mission"></select>
+<button class="primary" id="start">▶ Take off</button><button id="pause">Pause</button>
+<button id="gear">Gear: down</button><button id="flaps">Flaps: 0</button><button id="sound">Sound: on</button>
+<button id="helpBtn">How to fly</button></div>
+<div id="msg">Pick a sortie, then take off. Fly through every gold ring in order and land gently on the strip.</div>
+<div class="cols"><div class="panel" id="brief"></div><div class="panel" id="log"><b>Flight recorder</b><br>No flight yet.</div></div>
+</div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), cv=$("c"), x=cv.getContext("2d");
+const MISSIONS=[
+{name:"1 · Dawn Mail Run",wind:6,gust:2,rings:5,fuel:100,par:95,desc:"Calm dawn delivery to Gull Rock. Learn the rings and grease the landing."},
+{name:"2 · Crosswind Letters",wind:14,gust:6,rings:6,fuel:92,par:115,desc:"A steady crosswind pushes you off the line. Crab into it, don't chase it."},
+{name:"3 · Squall Medicine",wind:20,gust:12,rings:7,fuel:88,par:135,desc:"Medicine for the lighthouse. Gusts, rain bands and a short strip."},
+{name:"4 · Fog Bell Rescue",wind:12,gust:8,rings:7,fuel:84,par:140,desc:"Low cloud hides the coast. Trust heading, altitude and the bell buoy."},
+{name:"5 · Night Post",wind:16,gust:10,rings:8,fuel:80,par:155,desc:"Runway lights only. Manage fuel, flaps and descent rate."},
+{name:"6 · Typhoon Edge",wind:28,gust:18,rings:9,fuel:76,par:175,desc:"The final contract: storm edge, heavy gusts, one careful landing."}];
+let career=JSON.parse(localStorage.getItem("skerryPost")||'{"flights":0,"landings":0,"best":0,"stars":0}');
+let S=null,keys={},last=0,sound=true,AC=null;
+function saveCareer(){$("career").textContent=`Career: ${career.flights} flights · ${career.landings} landings · ★ ${career.stars} · best ${career.best}`;localStorage.setItem("skerryPost",JSON.stringify(career))}
+MISSIONS.forEach((m,i)=>{let o=document.createElement("option");o.value=i;o.textContent=m.name;$("mission").appendChild(o)});
+function brief(){let m=MISSIONS[+$("mission").value];$("brief").innerHTML=`<b>${m.name}</b><br>${m.desc}<br>Wind ${m.wind} kt gusting +${m.gust} · ${m.rings} rings · fuel ${m.fuel}% · par ${m.par}s<br><b>Keys:</b> ↑/↓ pitch · ←/→ bank · W/S throttle · G gear · F flaps · Space brake on ground · P pause. Touch: drag to steer, two-finger tap toggles pause.`}
+$("mission").onchange=()=>{brief();reset(false)};
+function beep(f=660,d=.08,type="sine",g=.04){if(!sound)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();let o=AC.createOscillator(),v=AC.createGain();o.type=type;o.frequency.value=f;v.gain.value=g;o.connect(v);v.connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+function reset(start){
+ ringCache={};
+ let mi=+$("mission").value,m=MISSIONS[mi],rings=[];
+ for(let i=0;i<m.rings;i++)rings.push({x:900+i*760,y:150+((i*137+mi*61)%300),r:58,hit:false});
+ S={mi,m,t:0,running:!!start,paused:false,done:false,px:120,py:470,vx:0,vy:0,pitch:0,bank:0,thr:0,spd:0,alt:0,fuel:m.fuel,hull:100,gear:true,flaps:0,ring:0,score:0,events:[],shake:0,landed:false,crash:false,windNow:m.wind};
+ $("gear").textContent="Gear: down";$("flaps").textContent="Flaps: 0";
+ $("msg").textContent=start?"Throttle up with W. Rotate gently at 55 kt.":"Ready on the strip.";
+ draw();hud();
+}
+function logEvent(t){if(S){S.events.push(`${S.t.toFixed(0)}s — ${t}`);$("log").innerHTML="<b>Flight recorder</b><br>"+S.events.slice(-7).join("<br>")}}
+function start(){reset(true);career.flights++;saveCareer();logEvent("Takeoff roll started");beep(440,.12)}
+$("start").onclick=start;
+$("pause").onclick=()=>{if(S){S.paused=!S.paused;$("msg").textContent=S.paused?"Paused.":"Resumed."}};
+$("gear").onclick=toggleGear;$("flaps").onclick=cycleFlaps;
+$("sound").onclick=e=>{sound=!sound;e.target.textContent="Sound: "+(sound?"on":"off")};
+$("helpBtn").onclick=()=>{$("msg").textContent="Fly through gold rings in order. Land on the lit strip below 95 kt, sink under 3 m/s, gear down. Hard arrivals bend the hull; three stars need rings + gentle landing + fuel spare."};
+function toggleGear(){if(!S||S.alt<15)return;S.gear=!S.gear;$("gear").textContent="Gear: "+(S.gear?"down":"up");logEvent("Gear "+(S.gear?"down":"up"));beep(S.gear?520:760)}
+function cycleFlaps(){if(!S)return;S.flaps=(S.flaps+1)%3;$("flaps").textContent="Flaps: "+S.flaps;logEvent("Flaps "+S.flaps)}
+addEventListener("keydown",e=>{keys[e.key.toLowerCase()]=true;if(["arrowup","arrowdown","arrowleft","arrowright"," "].includes(e.key.toLowerCase()))e.preventDefault();
+ if(e.key.toLowerCase()==="g")toggleGear();if(e.key.toLowerCase()==="f")cycleFlaps();if(e.key.toLowerCase()==="p")$("pause").click();});
+addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+let touch=null;
+cv.addEventListener("pointerdown",e=>touch={x:e.clientX,y:e.clientY});
+cv.addEventListener("pointermove",e=>{if(!touch||!S)return;S.bank=Math.max(-1,Math.min(1,(e.clientX-touch.x)/90));S.pitch=Math.max(-1,Math.min(1,(touch.y-e.clientY)/90))});
+cv.addEventListener("pointerup",()=>{touch=null;if(S){S.bank=0;S.pitch=0}});
+function finish(kind){
+ if(S.done)return;S.done=true;S.running=false;
+ let timeBonus=Math.max(0,Math.round((S.m.par-S.t)*4)),fuelBonus=Math.round(S.fuel*2),hullBonus=Math.round(S.hull*2);
+ if(kind==="landed"){S.score+=timeBonus+fuelBonus+hullBonus;career.landings++;
+  let stars=1+(S.ring===S.m.rings?1:0)+(S.hull>82&&S.fuel>18?1:0);career.stars+=stars;
+  $("msg").textContent=`Landed! Score ${S.score} · ${"★".repeat(stars)}${"☆".repeat(3-stars)} · time +${timeBonus}, fuel +${fuelBonus}, hull +${hullBonus}.`;
+  logEvent(`Touchdown graded, ${stars} stars`);beep(880,.18);setTimeout(()=>beep(1174,.22),160);
+ }else{$("msg").textContent=kind==="crash"?"Crash. The mail is wet, the pilot is embarrassed. Press Take off to retry.":"Out of fuel / flight ended. Press Take off to retry.";logEvent(kind);beep(160,.35,"sawtooth",.05)}
+ career.best=Math.max(career.best,S.score);saveCareer();hud();
+}
+function step(dt){
+ if(!S||!S.running||S.paused||S.done)return;
+ S.t+=dt;
+ if(keys.w)S.thr=Math.min(1,S.thr+dt*.55);if(keys.s)S.thr=Math.max(0,S.thr-dt*.7);
+ let targetPitch=(keys.arrowup?1:0)-(keys.arrowdown?1:0);
+ let targetBank=(keys.arrowright?1:0)-(keys.arrowleft?1:0);
+ if(!touch){S.pitch+=(targetPitch-S.pitch)*Math.min(1,dt*5);S.bank+=(targetBank-S.bank)*Math.min(1,dt*5)}
+ S.windNow=S.m.wind+Math.sin(S.t*.7)*S.m.gust*.45+Math.sin(S.t*2.3)*S.m.gust*.25;
+ let drag=.12+(S.gear?.10:0)+S.flaps*.10+Math.abs(S.bank)*.08;
+ let accel=S.thr*42-drag*S.spd*.55-(S.pitch>0?S.pitch*9:-S.pitch*5);
+ S.spd=Math.max(0,S.spd+accel*dt);
+ let lift=(S.spd-48)/55+S.flaps*.16;
+ let vyTarget=S.alt<=0&&S.spd<52?0:(S.pitch*13+(lift-.25)*7);
+ S.vy+=(vyTarget-S.vy)*Math.min(1,dt*2.2);
+ S.alt=Math.max(0,S.alt+S.vy*dt*3.2);
+ S.px+=(S.spd*.92+S.bank*22+S.windNow*.35)*dt*2.1;
+ S.py=470-S.alt*.62+Math.sin(S.t*3)*Math.min(4,S.m.gust*.18);
+ S.fuel=Math.max(0,S.fuel-dt*(.35+S.thr*1.15));
+ if(S.alt>8&&S.gear&&S.t>4&&!S.gearWarned){S.gearWarned=true;logEvent("Reminder: gear still down, drag is costing fuel")}
+ if(S.fuel<=0){S.thr=0;if(S.alt<=0)finish("fuel")}
+ let ring=S.m&&null;
+ let rings=getRings();
+ if(S.ring<rings.length){let r=rings[S.ring];let sx=r.x-(S.px-180);
+  if(Math.abs(sx-360)<34&&Math.abs(S.py-r.y)<r.r){r.hit=true;S.ring++;S.score+=250;logEvent(`Ring ${S.ring}/${rings.length} clean +250`);beep(990,.1);$("msg").textContent=S.ring<rings.length?`Ring ${S.ring}/${rings.length}. Next ring ahead.`:"All rings! Land on the lit strip.";}
+  else if(sx<300&&!r.missed){r.missed=true;S.ring++;S.score=Math.max(0,S.score-80);logEvent("Ring missed −80");beep(220,.15,"square",.03)}
+ }
+ let stripX=900+S.m.rings*760+420, sxStrip=stripX-(S.px-180);
+ if(S.alt<=0&&S.t>3){
+   let onStrip=Math.abs(sxStrip-360)<230;
+   if(onStrip&&S.spd>18){
+     let sink=-S.vy;
+     if(!S.gear){S.hull-=45;logEvent("Belly landing! Hull −45")}
+     if(sink>7||S.spd>118){S.hull-=55;S.shake=14;logEvent("Hard arrival")}
+     else if(sink>4.5||S.spd>100){S.hull-=18;S.shake=7;logEvent("Firm touchdown")}
+     else logEvent("Greased it on");
+     if(S.hull<=0)finish("crash");else{S.score+=500;finish("landed")}
+   }else if(S.spd<52&&S.t>8&&S.px>700){
+     if(S.py>455){S.hull-=35;finish(S.hull<=0?"crash":"fuel")}
+   }
+ }
+ if(S.alt>620){S.alt=620;S.vy=Math.min(S.vy,0);$("msg").textContent="Ceiling. Ease the nose down."}
+ hud();
+}
+let ringCache={};
+function getRings(){let k=S.mi;if(!ringCache[k]){let m=MISSIONS[k],a=[];for(let i=0;i<m.rings;i++)a.push({x:900+i*760,y:150+((i*137+k*61)%300),r:58,hit:false,missed:false});ringCache[k]=a}return ringCache[k]}
+function hud(){if(!S)return;$("spd").textContent=Math.round(S.spd)+" kt";$("alt").textContent=Math.round(S.alt*3.28)+" ft";
+$("hdg").textContent=String(Math.round(90+S.bank*28)).padStart(3,"0")+"°";$("fuel").textContent=Math.round(S.fuel)+"%";
+$("hull").textContent=Math.max(0,Math.round(S.hull))+"%";$("wind").textContent=Math.round(S.windNow)+" kt →";$("score").textContent=S.score}
+function draw(){
+ if(!S)return;let W=cv.width,H=cv.height,cam=S.px-360;
+ let sky=x.createLinearGradient(0,0,0,H);sky.addColorStop(0,S.mi===4?"#0b1d3a":"#6fb3dd");sky.addColorStop(.65,S.mi===4?"#274b73":"#cfe9f5");sky.addColorStop(1,"#f6d9a8");
+ x.fillStyle=sky;x.fillRect(0,0,W,H);
+ x.fillStyle=S.mi===4?"#f8f3c9":"#fff3b0";x.beginPath();x.arc(970,82,S.mi===4?26:42,0,7);x.fill();
+ // distant islands / mountains (parallax)
+ for(let layer=0;layer<3;layer++){x.fillStyle=["#5b87a3","#3f6d87","#2c526b"][layer];x.beginPath();x.moveTo(0,470);
+  for(let i=0;i<=14;i++){let px=i*90-((cam*(.12+layer*.14))%90);let py=470-40-layer*18-((i*67+layer*41)%90);x.lineTo(px,py)}x.lineTo(W,470);x.closePath();x.fill()}
+ // sea
+ let sea=x.createLinearGradient(0,470,0,H);sea.addColorStop(0,"#1d6f8e");sea.addColorStop(1,"#0b3d5c");x.fillStyle=sea;x.fillRect(0,470,W,H-470);
+ x.strokeStyle="rgba(255,255,255,.35)";for(let i=0;i<26;i++){let yy=486+(i%5)*24,xx=((i*173-cam*.8)%1250+1250)%1250-60;x.beginPath();x.moveTo(xx,yy);x.lineTo(xx+44,yy);x.stroke()}
+ // clouds + rain in storms
+ x.fillStyle="rgba(255,255,255,.82)";for(let i=0;i<9;i++){let cx=((i*241-cam*.35)%1300+1300)%1300-90,cy=55+(i*53)%170;
+  x.beginPath();x.ellipse(cx,cy,62,20,0,0,7);x.ellipse(cx+42,cy+6,48,16,0,0,7);x.fill()}
+ if(S.m.gust>=10){x.strokeStyle="rgba(220,240,255,.45)";for(let i=0;i<70;i++){let rx=(i*97+S.t*420)%W,ry=(i*61+S.t*520)%H;x.beginPath();x.moveTo(rx,ry);x.lineTo(rx-9,ry+22);x.stroke()}}
+ // rings
+ getRings().forEach((r,i)=>{let sx=r.x-cam;if(sx<-90||sx>W+90)return;
+  x.lineWidth=i===S.ring?9:5;x.strokeStyle=r.hit?"#37d67a":i===S.ring?"#ffd166":"rgba(255,255,255,.55)";
+  x.beginPath();x.arc(sx,r.y,r.r,0,7);x.stroke();
+  x.fillStyle="#07304a";x.font="bold 15px system-ui";x.textAlign="center";x.fillText(i+1,sx,r.y-r.r-10)});
+ // destination strip
+ let stripX=900+S.m.rings*760+420,sx=stripX-cam;
+ x.fillStyle="#23402f";x.fillRect(sx-300,452,600,26);x.fillStyle="#2b2f36";x.fillRect(sx-230,458,460,14);
+ x.fillStyle="#fff";for(let i=0;i<9;i++)x.fillRect(sx-210+i*52,464,28,3);
+ for(let i=0;i<10;i++){x.fillStyle=i%2?"#ffd166":"#7bf1a8";x.beginPath();x.arc(sx-230+i*51,454,4,0,7);x.fill()}
+ x.fillStyle="#fff";x.font="bold 15px system-ui";x.textAlign="center";x.fillText("GULL ROCK STRIP",sx,442);
+ // home strip
+ let hx=120-cam;x.fillStyle="#2b2f36";x.fillRect(hx-180,458,360,14);x.fillStyle="#fff";x.fillText("HOME",hx,442);
+ // plane
+ let px=360+(S.shake?Math.random()*S.shake-S.shake/2:0),py=S.py+(S.shake?Math.random()*S.shake-S.shake/2:0);if(S.shake>0)S.shake*=.88;
+ x.save();x.translate(px,py);x.rotate(-S.pitch*.28+S.bank*.18);
+ x.fillStyle="#e63946";x.beginPath();x.ellipse(0,0,58,15,0,0,7);x.fill();
+ x.fillStyle="#f1fa8c";x.beginPath();x.ellipse(18,-8,24,10,0,0,7);x.fill();
+ x.fillStyle="#1d3557";x.beginPath();x.moveTo(-8,2);x.lineTo(-34,34);x.lineTo(8,34);x.lineTo(24,4);x.closePath();x.fill();
+ x.beginPath();x.moveTo(-52,-2);x.lineTo(-72,-30);x.lineTo(-48,-30);x.lineTo(-34,-4);x.closePath();x.fill();
+ x.strokeStyle="rgba(255,255,255,.8)";x.lineWidth=3;let prop=Math.sin(S.t*45)*22;x.beginPath();x.moveTo(58,-24-prop*.2);x.lineTo(58,24+prop*.2);x.stroke();
+ if(S.gear){x.strokeStyle="#111";x.lineWidth=4;x.beginPath();x.moveTo(-12,13);x.lineTo(-16,30);x.moveTo(28,13);x.lineTo(32,30);x.stroke();
+  x.fillStyle="#111";x.beginPath();x.arc(-16,34,8,0,7);x.arc(32,34,8,0,7);x.fill()}
+ x.restore();
+ // compass + next ring arrow
+ x.fillStyle="rgba(4,32,50,.72)";x.fillRect(16,16,250,58);x.fillStyle="#fff";x.font="bold 15px system-ui";x.textAlign="left";
+ x.fillText(`${S.m.name}`,28,40);x.font="13px system-ui";
+ x.fillText(S.ring<S.m.rings?`Next ring ${S.ring+1}/${S.m.rings} · throttle ${Math.round(S.thr*100)}%`:"Land on Gull Rock strip",28,62);
+ x.fillStyle="rgba(4,32,50,.72)";x.fillRect(W-196,16,180,58);x.fillStyle="#fff";x.font="bold 15px system-ui";
+ x.fillText(`TIME ${S.t.toFixed(0)}s / par ${S.m.par}s`,W-182,40);x.font="13px system-ui";x.fillText(`Wind ${Math.round(S.windNow)} kt · flaps ${S.flaps}`,W-182,62);
+}
+function loop(ts){let dt=Math.min(.05,(ts-last)/1000||0);last=ts;step(dt);draw();requestAnimationFrame(loop)}
+brief();saveCareer();reset(false);requestAnimationFrame(loop);
+</script></body></html>
